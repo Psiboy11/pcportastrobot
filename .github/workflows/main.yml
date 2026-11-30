@@ -1,4 +1,4 @@
-name:  AstroHybrid 
+name: AstroHybrid 
 
 on:
   workflow_dispatch:
@@ -10,25 +10,30 @@ jobs:
     runs-on: windows-latest
 
     env:
-      # Replace with the exact upstream URLs and pinned commits from Source/README.md
-      ANYPS5_REPO: "https://github.com/OWNER/AnyPS5.git"
-      ANYPS5_COMMIT: "REPLACE_WITH_COMMIT_HASH"
-      KYTY_REPO: "https://github.com/OWNER/Kyty.git"
-      KYTY_COMMIT: "REPLACE_WITH_COMMIT_HASH"
+      ANYPS5_REPO: "https://github.com/boykopovar/AnyPS5.git"
+      ANYPS5_COMMIT: "319621ba2e578bd053b0baba2877fe70520e0737"
+      KYTY_REPO: "https://github.com/Jetsku/KytyPS5.git"
+      KYTY_TAG: "u59-windows-20261024-int21"
 
     steps:
       - name: Checkout pcportastrobot
         uses: actions/checkout@v6
 
+      - name: Configure Git for git-am
+        shell: pwsh
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: "8.0.x" # Match TargetFramework in AstroHybrid.App.csproj
+          dotnet-version: "8.0.x"
 
       - name: Install Vulkan SDK
         uses: humbletim/install-vulkan-sdk@v1.2
         with:
-          version: "1.4.309.0" # Or "latest", or the exact version from Docs/BUILD_INSTRUCTIONS.md
+          version: "1.4.309.0"
           cache: false
 
       - name: Setup MSVC environment
@@ -41,30 +46,42 @@ jobs:
         run: |
           git clone $env:ANYPS5_REPO ../anyps5
           Push-Location ../anyps5
-          git checkout $env:ANYPS5_COMMIT
-          Get-ChildItem "$env:GITHUB_WORKSPACE/Source/anyps5/*.patch" | Sort-Object Name | ForEach-Object {
-            Write-Host "Applying $($_.Name)"
-            git apply --whitespace=nowarn $_.FullName
-          }
+          git checkout -b astrobot-zar $env:ANYPS5_COMMIT
+          git submodule update --init --recursive
+          $patches = Get-ChildItem "$env:GITHUB_WORKSPACE/Source/anyps5/*.patch" | Sort-Object Name | ForEach-Object { $_.FullName }
+          git am --keep-cr @patches
           Pop-Location
 
-      - name: Clone & Patch Kyty
+      - name: Clone & Patch KytyPS5
         shell: pwsh
         run: |
           git clone $env:KYTY_REPO ../kyty
           Push-Location ../kyty
-          git checkout $env:KYTY_COMMIT
-          Get-ChildItem "$env:GITHUB_WORKSPACE/Source/kyty-hybrid/*.patch" | Sort-Object Name | ForEach-Object {
-            Write-Host "Applying $($_.Name)"
-            git apply --whitespace=nowarn $_.FullName
-          }
+          git checkout $env:KYTY_TAG
+          git submodule update --init --recursive
+          $patches = Get-ChildItem "$env:GITHUB_WORKSPACE/Source/kyty-hybrid/*.patch" | Sort-Object Name | ForEach-Object { $_.FullName }
+          git am --keep-cr @patches
           Pop-Location
 
-      - name: Build Native Host & Kyty GPU
+      - name: Build Kyty GPU (kyty_gpu.dll)
+        shell: pwsh
+        run: |
+          Push-Location ../kyty
+          cmake -S . -B build-hybrid -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=clang-cl `
+            -DCMAKE_CXX_COMPILER=clang-cl `
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON `
+            -DKYTY_BUILD_LAUNCHER=OFF
+          cmake --build build-hybrid --target kyty_emulator
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE/dist/RunHybrid" | Out-Null
+          python -I tools/hybrid/build_kyty_gpu.py build-hybrid "$env:GITHUB_WORKSPACE/dist/RunHybrid"
+          Pop-Location
+
+      - name: Build AnyPS5 & Runtime
         shell: pwsh
         run: |
           ./Tools/build.ps1
-          cmd /c Tools\hybrid\build_gpu_v3.cmd
 
       - name: Publish Windows Launcher
         shell: pwsh
@@ -77,4 +94,4 @@ jobs:
           name: astrohybrid-windows
           path: |
             dist/
-            # Add the output paths from Tools/build.ps1 and build_gpu_v3.cmd (e.g., kyty_gpu.dll)
+            Build/
