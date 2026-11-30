@@ -460,6 +460,7 @@ jobs:
           } catch {
             if ((Test-Path "Build/anyps5/core/relinker/relinker.exe") -and (Test-Path "Build/anyps5/core/libs/libs")) {
               Write-Host "AnyPS5 binaries built; skipping local game dump unwrap (eboot.bin not present in CI)."
+              exit 0
             } else {
               throw
             }
