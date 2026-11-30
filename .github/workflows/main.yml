@@ -1,4 +1,4 @@
-name: AstroHybrid & KytyPS5 int22
+name: AstroHybrid & KytyPS5 
 
 on:
   workflow_dispatch:
@@ -241,7 +241,8 @@ jobs:
               return fb;
           }
 
-          inline void ApplyKytyIni(Config::ConfigOptions& opt) {
+          template <typename Opt>
+          inline void ApplyKytyIni(Opt& opt) {
               std::filesystem::path ini_path;
               if (const char* env_p = std::getenv("KYTY_INI_PATH"); env_p && *env_p) {
                   ini_path = env_p;
@@ -325,17 +326,29 @@ jobs:
               if (auto* v = get("fullscreen_enabled"))          opt.fullscreen_enabled          = ParseBool(*v, opt.fullscreen_enabled);
               if (auto* v = get("hdr_enabled"))                 opt.hdr_enabled                 = ParseBool(*v, opt.hdr_enabled);
               if (auto* v = get("hide_cursor_enabled"))         opt.hide_cursor_enabled         = ParseBool(*v, opt.hide_cursor_enabled);
-              if (auto* v = get("stretch_enabled"))             opt.stretch_enabled             = ParseBool(*v, opt.stretch_enabled);
-              if (auto* v = get("pro_enabled"))                 opt.pro_enabled                 = ParseBool(*v, opt.pro_enabled);
-              if (auto* v = get("dlss_folder"); v && !v->empty()) opt.dlss_folder               = *v;
-              if (auto* v = get("guest_tsc_enabled"))           opt.guest_tsc_enabled           = ParseBool(*v, opt.guest_tsc_enabled);
+              if constexpr (requires { opt.stretch_enabled; }) {
+                  if (auto* v = get("stretch_enabled"))         opt.stretch_enabled             = ParseBool(*v, opt.stretch_enabled);
+              }
+              if constexpr (requires { opt.pro_enabled; }) {
+                  if (auto* v = get("pro_enabled"))             opt.pro_enabled                 = ParseBool(*v, opt.pro_enabled);
+              }
+              if constexpr (requires { opt.dlss_folder; }) {
+                  if (auto* v = get("dlss_folder"); v && !v->empty()) opt.dlss_folder           = *v;
+              }
+              if constexpr (requires { opt.guest_tsc_enabled; }) {
+                  if (auto* v = get("guest_tsc_enabled"))       opt.guest_tsc_enabled           = ParseBool(*v, opt.guest_tsc_enabled);
+              }
               if (auto* v = get("network_connected"))           opt.network_connected           = ParseBool(*v, opt.network_connected);
-              if (auto* v = get("psn_emulation_enabled"))       opt.psn_emulation_enabled       = ParseBool(*v, opt.psn_emulation_enabled);
+              if constexpr (requires { opt.psn_emulation_enabled; }) {
+                  if (auto* v = get("psn_emulation_enabled"))   opt.psn_emulation_enabled       = ParseBool(*v, opt.psn_emulation_enabled);
+              }
               if (auto* v = get("vblank_frequency"))            opt.vblank_frequency            = static_cast<uint32_t>(std::atoi(v->c_str()));
               if (auto* v = get("console_language"))            opt.console_language            = static_cast<uint32_t>(std::atoi(v->c_str()));
               if (auto* v = get("vulkan_validation_enabled"))   opt.vulkan_validation_enabled   = ParseBool(*v, opt.vulkan_validation_enabled);
               if (auto* v = get("shader_validation_enabled"))   opt.shader_validation_enabled   = ParseBool(*v, opt.shader_validation_enabled);
-              if (auto* v = get("shader_cache_enabled"))        opt.shader_cache_enabled        = ParseBool(*v, opt.shader_cache_enabled);
+              if constexpr (requires { opt.shader_cache_enabled; }) {
+                  if (auto* v = get("shader_cache_enabled"))    opt.shader_cache_enabled        = ParseBool(*v, opt.shader_cache_enabled);
+              }
               if (auto* v = get("shader_log_direction"))        opt.shader_log_direction        = ParseLogDir(*v, opt.shader_log_direction);
               if (auto* v = get("shader_log_folder"); v && !v->empty()) opt.shader_log_folder   = *v;
               if (auto* v = get("command_buffer_dump_enabled")) opt.command_buffer_dump_enabled = ParseBool(*v, opt.command_buffer_dump_enabled);
@@ -346,12 +359,20 @@ jobs:
               if (auto* v = get("renderdoc_enabled"))           opt.renderdoc_enabled           = ParseBool(*v, opt.renderdoc_enabled);
               if (auto* v = get("readback_linear_images"))      opt.readback_linear_images      = ParseBool(*v, opt.readback_linear_images);
               if (auto* v = get("readback_tiled_images"))       opt.readback_tiled_images       = ParseBool(*v, opt.readback_tiled_images);
-              if (auto* v = get("readback_storage_images"))     opt.readback_storage_images     = ParseBool(*v, opt.readback_storage_images);
+              if constexpr (requires { opt.readback_storage_images; }) {
+                  if (auto* v = get("readback_storage_images")) opt.readback_storage_images     = ParseBool(*v, opt.readback_storage_images);
+              }
               if (auto* v = get("sync_raw_image_buffers"))      opt.sync_raw_image_buffers      = ParseBool(*v, opt.sync_raw_image_buffers);
-              if (auto* v = get("flush_draws"))                 opt.flush_draws                 = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if constexpr (requires { opt.flush_draws; }) {
+                  if (auto* v = get("flush_draws"))             opt.flush_draws                 = static_cast<uint32_t>(std::atoi(v->c_str()));
+              }
               if (auto* v = get("tessellation_enabled"))        opt.tessellation_enabled        = ParseBool(*v, opt.tessellation_enabled);
-              if (auto* v = get("occlusion_queries_enabled"))   opt.occlusion_queries_enabled   = ParseBool(*v, opt.occlusion_queries_enabled);
-              if (auto* v = get("relaxed_shader_float"))        opt.relaxed_shader_float        = ParseBool(*v, opt.relaxed_shader_float);
+              if constexpr (requires { opt.occlusion_queries_enabled; }) {
+                  if (auto* v = get("occlusion_queries_enabled")) opt.occlusion_queries_enabled = ParseBool(*v, opt.occlusion_queries_enabled);
+              }
+              if constexpr (requires { opt.relaxed_shader_float; }) {
+                  if (auto* v = get("relaxed_shader_float"))    opt.relaxed_shader_float        = ParseBool(*v, opt.relaxed_shader_float);
+              }
               if (auto* v = get("trophy_enabled"))              opt.trophy_enabled              = ParseBool(*v, opt.trophy_enabled);
               if (auto* v = get("trophy_duration_seconds"))     opt.trophy_duration_seconds     = static_cast<uint32_t>(std::atoi(v->c_str()));
               if (auto* v = get("perf_overlay_enabled"))        opt.perf_overlay_enabled        = ParseBool(*v, opt.perf_overlay_enabled);
