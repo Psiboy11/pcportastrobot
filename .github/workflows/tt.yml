@@ -1,4 +1,4 @@
-name: AstroHybrid 
+name: Buil AstroHybrid 
 
 on:
   workflow_dispatch:
@@ -469,6 +469,7 @@ jobs:
       - name: Publish Windows Launcher
         shell: pwsh
         run: |
+          Remove-Item Env:Platform -ErrorAction SilentlyContinue
           dotnet publish AstroHybrid.App/AstroHybrid.App.csproj -c Release -r win-x64 --self-contained true -o dist/launcher
 
       - name: Upload AstroHybrid Artifact
