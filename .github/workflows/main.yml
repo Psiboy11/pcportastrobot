@@ -1,4 +1,4 @@
-name:  AstroHybrid 
+name: AstroHybrid 
 
 on:
   workflow_dispatch:
@@ -50,7 +50,7 @@ jobs:
           git checkout -b astrobot-zar $env:ANYPS5_COMMIT
           git submodule update --init --recursive
           $patches = Get-ChildItem "$env:GITHUB_WORKSPACE/Source/anyps5/*.patch" | Sort-Object Name | ForEach-Object { $_.FullName }
-          git am --keep-cr @patches
+          git am --3way --keep-cr @patches
           Pop-Location
 
       - name: Clone & Patch KytyPS5
@@ -61,7 +61,7 @@ jobs:
           git checkout $env:KYTY_TAG
           git submodule update --init --recursive
           $patches = Get-ChildItem "$env:GITHUB_WORKSPACE/Source/kyty-hybrid/*.patch" | Sort-Object Name | ForEach-Object { $_.FullName }
-          git am --keep-cr @patches
+          git am --3way --keep-cr @patches
           Pop-Location
 
       - name: Build Kyty GPU (kyty_gpu.dll)
