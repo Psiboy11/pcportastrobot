@@ -1,6 +1,4 @@
-YAML
-
-name: Build AstroHybrid (Windows)
+name: AstroHybrid 
 
 on:
   workflow_dispatch:
