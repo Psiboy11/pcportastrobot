@@ -1,4 +1,4 @@
-name:  AstroHybrid 
+name: AstroHybrid & KytyPS5 int22
 
 on:
   workflow_dispatch:
@@ -6,15 +6,14 @@ on:
     branches: [ main ]
 
 jobs:
-  build-windows:
+  build-astrohybrid:
     runs-on: windows-latest
 
     env:
       ANYPS5_REPO: "https://github.com/boykopovar/AnyPS5.git"
       ANYPS5_COMMIT: "319621ba2e578bd053b0baba2877fe70520e0737"
-      KYTY_REPO: "https://github.com/biggsymobile-png/KytyPS5.git"
-      KYTY_BRANCH: "astrobot-dlss-int22-25a"
-      QT_VERSION: "6.8.3"
+      KYTY_REPO: "https://github.com/Jetsku/KytyPS5.git"
+      KYTY_TAG: "u59-windows-20261024-int21"
 
     steps:
       - name: Configure Git
@@ -32,17 +31,11 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Install Vulkan SDK (includes glslang)
+      - name: Install Vulkan SDK
         uses: humbletim/install-vulkan-sdk@v1.2
         with:
           version: "1.4.309.0"
           cache: false
-
-      - name: Install Qt 6 (MSVC 2022 64-bit)
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade aqtinstall
-          python -m aqt install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -O C:\Qt
 
       - name: Install LLVM 22.1.3
         shell: pwsh
@@ -78,18 +71,15 @@ jobs:
           git am --3way --keep-cr @patches
           Pop-Location
 
-      - name: Clone & Patch KytyPS5
+      - name: Clone & Patch KytyPS5 (int21 hybrid)
         shell: pwsh
         run: |
-          git clone --branch $env:KYTY_BRANCH $env:KYTY_REPO ../kyty
+          git clone $env:KYTY_REPO ../kyty
           Push-Location ../kyty
+          git checkout $env:KYTY_TAG
           git submodule update --init --recursive
-          if (-not (Test-Path "tools/hybrid/build_kyty_gpu.py")) {
-            $patches = Get-ChildItem "$env:GITHUB_WORKSPACE/Source/kyty-hybrid/*.patch" | Sort-Object Name | ForEach-Object { $_.FullName }
-            git am --3way --keep-cr @patches
-          } else {
-            Write-Host "Branch already contains hybrid bridge; skipping Source/kyty-hybrid patches."
-          }
+          $patches = Get-ChildItem "$env:GITHUB_WORKSPACE/Source/kyty-hybrid/*.patch" | Sort-Object Name | ForEach-Object { $_.FullName }
+          git am --3way --keep-cr @patches
           Pop-Location
 
       - name: Inject Kyty.ini & JSON Preset Loader into kytyGpuBridge.cpp
@@ -413,38 +403,30 @@ jobs:
           print("Injected Kyty.ini & preset loader into kytyGpuBridge.cpp")
           '
 
-      - name: Build KytyPS5 (kyty_gpu.dll & launcher)
+      - name: Build Kyty GPU (kyty_gpu.dll)
+        env:
+          CMAKE_TLS_VERIFY: "0"
         shell: pwsh
         run: |
           Push-Location ../kyty
-          cmake -S . -B _Build/windows -G Ninja `
+          cmake -S . -B build-hybrid -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_C_COMPILER="C:/Program Files/LLVM/bin/clang-cl.exe" `
             -DCMAKE_CXX_COMPILER="C:/Program Files/LLVM/bin/clang-cl.exe" `
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON `
-            -DCMAKE_PREFIX_PATH="C:/Qt/$env:QT_VERSION/msvc2022_64"
+            -DKYTY_BUILD_LAUNCHER=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          cmake --build _Build/windows --target kyty_emulator launcher
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          cmake --install _Build/windows --prefix "$env:GITHUB_WORKSPACE/dist/kyty-launcher"
+          cmake --build build-hybrid --target kyty_emulator
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $hybridOut = "$env:GITHUB_WORKSPACE/dist/RunHybrid"
           New-Item -ItemType Directory -Force -Path $hybridOut | Out-Null
-          python -I tools/hybrid/build_kyty_gpu.py _Build/windows $hybridOut
+          python -I tools/hybrid/build_kyty_gpu.py build-hybrid $hybridOut
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # Stage Kyty.ini and JSON presets next to kyty_gpu.dll
           Get-ChildItem -Path . -Include "Kyty.ini","u59-preset*.json" -Recurse -Depth 3 -ErrorAction SilentlyContinue |
             ForEach-Object { Copy-Item $_.FullName -Destination $hybridOut -Force }
-
-          foreach ($dir in @("presets", "Presets", "config/presets")) {
-            if (Test-Path $dir) {
-              Copy-Item -Path $dir -Destination (Join-Path $hybridOut "presets") -Recurse -Force
-            }
-          }
           Pop-Location
 
       - name: Build AnyPS5 & Runtime
@@ -459,10 +441,88 @@ jobs:
         run: |
           dotnet publish AstroHybrid.App/AstroHybrid.App.csproj -c Release -r win-x64 --self-contained true -o dist/launcher
 
-      - name: Upload Build Artifacts
+      - name: Upload AstroHybrid Artifact
         uses: actions/upload-artifact@v6
         with:
           name: astrohybrid-windows
           path: |
             dist/
             Build/
+
+  build-kytyps5-int22:
+    runs-on: windows-latest
+
+    env:
+      KYTY_REPO: "https://github.com/biggsymobile-png/KytyPS5.git"
+      KYTY_BRANCH: "astrobot-dlss-int22-25a"
+      QT_VERSION: "6.8.3"
+
+    steps:
+      - name: Configure Git
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+
+      - name: Install Vulkan SDK (includes glslang)
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: "1.4.309.0"
+          cache: false
+
+      - name: Install Qt 6 (MSVC 2022 64-bit)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade aqtinstall
+          python -m aqt install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -O C:\Qt
+
+      - name: Install LLVM 22.1.3
+        shell: pwsh
+        run: |
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.3/LLVM-22.1.3-win64.exe"
+          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\LLVM-22.1.3-win64.exe"
+          Start-Process -FilePath "$env:TEMP\LLVM-22.1.3-win64.exe" -ArgumentList "/S" -Wait
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "C:\Program Files\LLVM\bin\clang-cl.exe" --version
+
+      - name: Setup MSVC environment
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
+
+      - name: Clone KytyPS5 (int22-25a)
+        shell: pwsh
+        run: |
+          git clone --branch $env:KYTY_BRANCH $env:KYTY_REPO kyty-int22
+          Push-Location kyty-int22
+          git submodule update --init --recursive
+          Pop-Location
+
+      - name: Build & Stage KytyPS5 (int22-25a)
+        env:
+          CMAKE_TLS_VERIFY: "0"
+        shell: pwsh
+        run: |
+          Push-Location kyty-int22
+          cmake -S . -B _Build/windows -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER="C:/Program Files/LLVM/bin/clang-cl.exe" `
+            -DCMAKE_CXX_COMPILER="C:/Program Files/LLVM/bin/clang-cl.exe" `
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON `
+            -DCMAKE_PREFIX_PATH="C:/Qt/$env:QT_VERSION/msvc2022_64"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmake --build _Build/windows --target kyty_emulator launcher
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmake --install _Build/windows --prefix "$env:GITHUB_WORKSPACE/dist/kyty-int22"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Get-ChildItem -Path . -Include "Kyty.ini","u59-preset*.json" -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName -Destination "$env:GITHUB_WORKSPACE/dist/kyty-int22" -Force }
+          Pop-Location
+
+      - name: Upload KytyPS5 int22 Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: kytyps5-int22-windows
+          path: dist/kyty-int22
