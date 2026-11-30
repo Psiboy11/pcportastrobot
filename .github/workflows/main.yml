@@ -1,4 +1,4 @@
-name: AstroHybrid 
+name: AstroHybrid
 
 on:
   workflow_dispatch:
@@ -12,8 +12,9 @@ jobs:
     env:
       ANYPS5_REPO: "https://github.com/boykopovar/AnyPS5.git"
       ANYPS5_COMMIT: "319621ba2e578bd053b0baba2877fe70520e0737"
-      KYTY_REPO: "https://github.com/Jetsku/KytyPS5.git"
-      KYTY_TAG: "u59-windows-20261024-int21"
+      KYTY_REPO: "https://github.com/biggsymobile-png/KytyPS5.git"
+      KYTY_BRANCH: "astrobot-dlss-int22-25a"
+      QT_VERSION: "6.8.3"
 
     steps:
       - name: Configure Git
@@ -31,11 +32,17 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Install Vulkan SDK
+      - name: Install Vulkan SDK (includes glslang)
         uses: humbletim/install-vulkan-sdk@v1.2
         with:
           version: "1.4.309.0"
           cache: false
+
+      - name: Install Qt 6 (MSVC 2022 64-bit)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade aqtinstall
+          python -m aqt install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -O C:\Qt
 
       - name: Install LLVM 22.1.3
         shell: pwsh
@@ -46,7 +53,7 @@ jobs:
           "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & "C:\Program Files\LLVM\bin\clang-cl.exe" --version
 
-      - name: Setup MSVC environment & vcvars64 shim
+      - name: Setup MSVC environment
         uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
           arch: x64
@@ -74,33 +81,375 @@ jobs:
       - name: Clone & Patch KytyPS5
         shell: pwsh
         run: |
-          git clone $env:KYTY_REPO ../kyty
+          git clone --branch $env:KYTY_BRANCH $env:KYTY_REPO ../kyty
           Push-Location ../kyty
-          git checkout $env:KYTY_TAG
           git submodule update --init --recursive
-          $patches = Get-ChildItem "$env:GITHUB_WORKSPACE/Source/kyty-hybrid/*.patch" | Sort-Object Name | ForEach-Object { $_.FullName }
-          git am --3way --keep-cr @patches
+          if (-not (Test-Path "tools/hybrid/build_kyty_gpu.py")) {
+            $patches = Get-ChildItem "$env:GITHUB_WORKSPACE/Source/kyty-hybrid/*.patch" | Sort-Object Name | ForEach-Object { $_.FullName }
+            git am --3way --keep-cr @patches
+          } else {
+            Write-Host "Branch already contains hybrid bridge; skipping Source/kyty-hybrid patches."
+          }
           Pop-Location
 
-      - name: Build Kyty GPU (kyty_gpu.dll)
+      - name: Inject Kyty.ini & JSON Preset Loader into kytyGpuBridge.cpp
+        shell: pwsh
+        run: |
+          @'
+          #pragma once
+
+          #include "common/emulatorConfig.h"
+
+          #include <algorithm>
+          #include <cctype>
+          #include <cstdio>
+          #include <cstdlib>
+          #include <filesystem>
+          #include <fstream>
+          #include <map>
+          #include <string>
+          #include <unordered_map>
+          #include <vector>
+
+          #if defined(_WIN32)
+          #include <windows.h>
+          #endif
+
+          namespace HybridConfig {
+
+          inline std::filesystem::path GetDllDirectory() {
+          #if defined(_WIN32)
+              HMODULE hm = nullptr;
+              if (GetModuleHandleExA(
+                      GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                      GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                      reinterpret_cast<LPCSTR>(&GetDllDirectory), &hm)) {
+                  char buf[MAX_PATH] = {};
+                  DWORD len = GetModuleFileNameA(hm, buf, MAX_PATH);
+                  if (len > 0 && len < MAX_PATH) {
+                      return std::filesystem::path(buf).parent_path();
+                  }
+              }
+          #endif
+              return std::filesystem::current_path();
+          }
+
+          inline std::string Trim(std::string s) {
+              auto not_space = [](unsigned char c) { return !std::isspace(c); };
+              s.erase(s.begin(), std::find_if(s.begin(), s.end(), not_space));
+              s.erase(std::find_if(s.rbegin(), s.rend(), not_space).base(), s.end());
+              return s;
+          }
+
+          inline std::string ToLower(std::string s) {
+              std::transform(s.begin(), s.end(), s.begin(),
+                             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+              return s;
+          }
+
+          inline std::string UnescapeIni(const std::string& in) {
+              std::string out;
+              out.reserve(in.size());
+              for (size_t i = 0; i < in.size(); ++i) {
+                  if (in[i] == '\\' && i + 1 < in.size() && in[i + 1] == '\\') {
+                      out.push_back('\\');
+                      ++i;
+                  } else {
+                      out.push_back(in[i]);
+                  }
+              }
+              return out;
+          }
+
+          inline bool ParseJsonString(const std::string& text, size_t& pos, std::string& out) {
+              while (pos < text.size() && text[pos] != '"') ++pos;
+              if (pos >= text.size()) return false;
+              ++pos;
+              out.clear();
+              while (pos < text.size()) {
+                  char c = text[pos++];
+                  if (c == '\\' && pos < text.size()) {
+                      out.push_back(text[pos++]);
+                  } else if (c == '"') {
+                      return true;
+                  } else {
+                      out.push_back(c);
+                  }
+              }
+              return false;
+          }
+
+          inline void ReadPresetFile(const std::filesystem::path& path,
+                                     std::unordered_map<std::string, std::string>& kv) {
+              std::ifstream f(path);
+              if (!f.is_open()) return;
+              std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+              size_t pos = 0;
+              std::string key, val;
+              while (ParseJsonString(text, pos, key)) {
+                  while (pos < text.size() && text[pos] != ':') ++pos;
+                  if (pos >= text.size()) break;
+                  ++pos;
+                  if (!ParseJsonString(text, pos, val)) break;
+                  kv[key] = val;
+              }
+              std::fprintf(stderr, "[kyty_gpu] loaded preset: %s\n", path.string().c_str());
+          }
+
+          inline void LoadPresets() {
+              const auto dir = GetDllDirectory();
+              std::unordered_map<std::string, std::string> kv;
+
+              const std::vector<std::filesystem::path> candidates = {
+                  dir / "u59-preset.json",
+                  dir / "presets" / "u59-preset.json",
+                  dir / "u59-preset.PPSA21567.json",
+                  dir / "presets" / "u59-preset.PPSA21567.json",
+              };
+              for (const auto& p : candidates) {
+                  if (std::filesystem::exists(p)) {
+                      ReadPresetFile(p, kv);
+                  }
+              }
+              if (const char* custom = std::getenv("KYTY_PRESET_FILE"); custom && *custom) {
+                  ReadPresetFile(custom, kv);
+              }
+
+              const char* force_env = std::getenv("KYTY_PRESET_OVERRIDE");
+              const bool force = (force_env && std::string(force_env) == "1");
+              for (const auto& [k, v] : kv) {
+                  if (force || std::getenv(k.c_str()) == nullptr) {
+          #if defined(_WIN32)
+                      _putenv_s(k.c_str(), v.c_str());
+          #else
+                      setenv(k.c_str(), v.c_str(), 1);
+          #endif
+                  }
+              }
+          }
+
+          inline bool ParseBool(const std::string& v, bool fallback) {
+              const auto l = ToLower(v);
+              if (l == "true" || l == "1" || l == "yes") return true;
+              if (l == "false" || l == "0" || l == "no") return false;
+              return fallback;
+          }
+
+          inline Config::PresentMode ParsePresentMode(const std::string& v, Config::PresentMode fb) {
+              const auto l = ToLower(v);
+              if (l == "fifo") return Config::PresentMode::Fifo;
+              if (l == "mailbox") return Config::PresentMode::Mailbox;
+              if (l == "immediate") return Config::PresentMode::Immediate;
+              return fb;
+          }
+
+          inline Config::LogDirection ParseLogDir(const std::string& v, Config::LogDirection fb) {
+              const auto l = ToLower(v);
+              if (l == "silent") return Config::LogDirection::Silent;
+              if (l == "console") return Config::LogDirection::Console;
+              if (l == "file") return Config::LogDirection::File;
+              return fb;
+          }
+
+          inline void ApplyKytyIni(Config::ConfigOptions& opt) {
+              std::filesystem::path ini_path;
+              if (const char* env_p = std::getenv("KYTY_INI_PATH"); env_p && *env_p) {
+                  ini_path = env_p;
+              } else if (std::filesystem::exists(GetDllDirectory() / "Kyty.ini")) {
+                  ini_path = GetDllDirectory() / "Kyty.ini";
+              } else if (std::filesystem::exists("Kyty.ini")) {
+                  ini_path = "Kyty.ini";
+              } else {
+                  return;
+              }
+
+              std::ifstream f(ini_path);
+              if (!f.is_open()) return;
+
+              std::unordered_map<std::string, std::string> global_kv;
+              std::map<int, std::unordered_map<std::string, std::string>> games_kv;
+              std::string section, line;
+
+              while (std::getline(f, line)) {
+                  line = Trim(line);
+                  if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+                  if (line.front() == '[' && line.back() == ']') {
+                      section = line.substr(1, line.size() - 2);
+                      continue;
+                  }
+                  const auto eq = line.find('=');
+                  if (eq == std::string::npos) continue;
+                  const std::string key = Trim(line.substr(0, eq));
+                  const std::string val = UnescapeIni(Trim(line.substr(eq + 1)));
+
+                  if (section == "GlobalConfiguration") {
+                      global_kv[key] = val;
+                  } else if (section == "GameConfigurations") {
+                      const auto slash = key.find('\\');
+                      if (slash != std::string::npos) {
+                          const int idx = std::atoi(key.substr(0, slash).c_str());
+                          if (idx > 0) games_kv[idx][key.substr(slash + 1)] = val;
+                      }
+                  }
+              }
+
+              auto effective = global_kv;
+              int chosen = 0;
+              if (const char* idx_env = std::getenv("KYTY_INI_GAME_INDEX"); idx_env && *idx_env) {
+                  chosen = std::atoi(idx_env);
+              } else {
+                  for (const auto& [idx, g] : games_kv) {
+                      auto cs = g.find("custom_settings");
+                      if (cs != g.end() && ParseBool(cs->second, false)) {
+                          if (chosen == 0) chosen = idx;
+                          auto nm = g.find("name");
+                          if (nm != g.end() && ToLower(nm->second).find("astro bot") != std::string::npos) {
+                              chosen = idx;
+                              break;
+                          }
+                      }
+                  }
+              }
+              if (chosen > 0 && games_kv.count(chosen)) {
+                  for (const auto& [k, v] : games_kv[chosen]) effective[k] = v;
+              }
+
+              auto get = [&](const char* k) -> const std::string* {
+                  auto it = effective.find(k);
+                  return (it != effective.end()) ? &it->second : nullptr;
+              };
+
+              if (auto* v = get("screen_resolution")) {
+                  const auto x = v->find('x');
+                  if (x != std::string::npos) {
+                      const int w = std::atoi(v->substr(0, x).c_str());
+                      const int h = std::atoi(v->substr(x + 1).c_str());
+                      if (w >= 320 && h >= 240) {
+                          opt.screen_width  = static_cast<uint32_t>(w);
+                          opt.screen_height = static_cast<uint32_t>(h);
+                      }
+                  }
+              }
+              if (auto* v = get("present_mode"))                opt.present_mode                = ParsePresentMode(*v, opt.present_mode);
+              if (auto* v = get("gpu_index"))                   opt.gpu_index                   = std::atoi(v->c_str());
+              if (auto* v = get("fullscreen_enabled"))          opt.fullscreen_enabled          = ParseBool(*v, opt.fullscreen_enabled);
+              if (auto* v = get("hdr_enabled"))                 opt.hdr_enabled                 = ParseBool(*v, opt.hdr_enabled);
+              if (auto* v = get("hide_cursor_enabled"))         opt.hide_cursor_enabled         = ParseBool(*v, opt.hide_cursor_enabled);
+              if (auto* v = get("stretch_enabled"))             opt.stretch_enabled             = ParseBool(*v, opt.stretch_enabled);
+              if (auto* v = get("pro_enabled"))                 opt.pro_enabled                 = ParseBool(*v, opt.pro_enabled);
+              if (auto* v = get("dlss_folder"); v && !v->empty()) opt.dlss_folder               = *v;
+              if (auto* v = get("guest_tsc_enabled"))           opt.guest_tsc_enabled           = ParseBool(*v, opt.guest_tsc_enabled);
+              if (auto* v = get("network_connected"))           opt.network_connected           = ParseBool(*v, opt.network_connected);
+              if (auto* v = get("psn_emulation_enabled"))       opt.psn_emulation_enabled       = ParseBool(*v, opt.psn_emulation_enabled);
+              if (auto* v = get("vblank_frequency"))            opt.vblank_frequency            = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("console_language"))            opt.console_language            = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("vulkan_validation_enabled"))   opt.vulkan_validation_enabled   = ParseBool(*v, opt.vulkan_validation_enabled);
+              if (auto* v = get("shader_validation_enabled"))   opt.shader_validation_enabled   = ParseBool(*v, opt.shader_validation_enabled);
+              if (auto* v = get("shader_cache_enabled"))        opt.shader_cache_enabled        = ParseBool(*v, opt.shader_cache_enabled);
+              if (auto* v = get("shader_log_direction"))        opt.shader_log_direction        = ParseLogDir(*v, opt.shader_log_direction);
+              if (auto* v = get("shader_log_folder"); v && !v->empty()) opt.shader_log_folder   = *v;
+              if (auto* v = get("command_buffer_dump_enabled")) opt.command_buffer_dump_enabled = ParseBool(*v, opt.command_buffer_dump_enabled);
+              if (auto* v = get("command_buffer_dump_folder"); v && !v->empty()) opt.command_buffer_dump_folder = *v;
+              if (auto* v = get("printf_direction"))            opt.printf_direction            = ParseLogDir(*v, opt.printf_direction);
+              if (auto* v = get("printf_output_file"); v && !v->empty()) opt.printf_output_file = *v;
+              if (auto* v = get("profiler_enabled"))            opt.profiler_enabled            = ParseBool(*v, opt.profiler_enabled);
+              if (auto* v = get("renderdoc_enabled"))           opt.renderdoc_enabled           = ParseBool(*v, opt.renderdoc_enabled);
+              if (auto* v = get("readback_linear_images"))      opt.readback_linear_images      = ParseBool(*v, opt.readback_linear_images);
+              if (auto* v = get("readback_tiled_images"))       opt.readback_tiled_images       = ParseBool(*v, opt.readback_tiled_images);
+              if (auto* v = get("readback_storage_images"))     opt.readback_storage_images     = ParseBool(*v, opt.readback_storage_images);
+              if (auto* v = get("sync_raw_image_buffers"))      opt.sync_raw_image_buffers      = ParseBool(*v, opt.sync_raw_image_buffers);
+              if (auto* v = get("flush_draws"))                 opt.flush_draws                 = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("tessellation_enabled"))        opt.tessellation_enabled        = ParseBool(*v, opt.tessellation_enabled);
+              if (auto* v = get("occlusion_queries_enabled"))   opt.occlusion_queries_enabled   = ParseBool(*v, opt.occlusion_queries_enabled);
+              if (auto* v = get("relaxed_shader_float"))        opt.relaxed_shader_float        = ParseBool(*v, opt.relaxed_shader_float);
+              if (auto* v = get("trophy_enabled"))              opt.trophy_enabled              = ParseBool(*v, opt.trophy_enabled);
+              if (auto* v = get("trophy_duration_seconds"))     opt.trophy_duration_seconds     = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("perf_overlay_enabled"))        opt.perf_overlay_enabled        = ParseBool(*v, opt.perf_overlay_enabled);
+              if (auto* v = get("skip_notice_screen"))          opt.skip_notice_screen          = ParseBool(*v, opt.skip_notice_screen);
+          #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+              if (auto* v = get("red_zone_protection_enabled")) opt.red_zone_protection_enabled = ParseBool(*v, opt.red_zone_protection_enabled);
+          #endif
+              if (auto* v = get("user_name"); v && !v->empty()) opt.user_name                   = *v;
+              if (auto* v = get("user_id"))                     opt.user_id                     = std::atoi(v->c_str());
+              if (auto* v = get("audio_input_device"))          opt.audio_input_device          = *v;
+              if (auto* v = get("controller_speaker_volume"))   opt.controller_speaker_volume   = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("controller_vibration_intensity")) opt.controller_vibration_intensity = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("controller_keyboard_player"))  opt.keyboard_player             = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("audio_master_volume"))         opt.audio_master_volume         = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("audio_main_volume"))           opt.audio_main_volume           = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("audio_music_volume"))          opt.audio_music_volume          = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("audio_pad_speaker_main_volume")) opt.audio_pad_speaker_main_volume = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("audio_objects_volume"))        opt.audio_objects_volume        = static_cast<uint32_t>(std::atoi(v->c_str()));
+              if (auto* v = get("audio_objects_enabled"))       opt.audio_objects_enabled       = ParseBool(*v, opt.audio_objects_enabled);
+
+              std::fprintf(stderr, "[kyty_gpu] loaded Kyty.ini (%s, game_index=%d)\n",
+                           ini_path.string().c_str(), chosen);
+          }
+
+          } // namespace HybridConfig
+          '@ | Set-Content -Path "../kyty/src/hybrid/kytyIniLoader.h" -Encoding utf8
+
+          python -c '
+          from pathlib import Path
+          p = Path("../kyty/src/hybrid/kytyGpuBridge.cpp")
+          s = p.read_text(encoding="utf-8")
+
+          inc_anchor = "#include \"common/emulatorConfig.h\""
+          assert inc_anchor in s, "Missing emulatorConfig.h include"
+          if "kytyIniLoader.h" not in s:
+              s = s.replace(inc_anchor, inc_anchor + "\n#include \"hybrid/kytyIniLoader.h\"", 1)
+
+          thread_anchor = "Common::InitializeThreads();"
+          assert thread_anchor in s, "Missing Common::InitializeThreads() anchor"
+          if "HybridConfig::LoadPresets();" not in s:
+              s = s.replace(thread_anchor, thread_anchor + "\n\tHybridConfig::LoadPresets();", 1)
+
+          load_anchor = "Config::Load(options);"
+          assert load_anchor in s, "Missing Config::Load(options) anchor"
+          if "HybridConfig::ApplyKytyIni(options);" not in s:
+              s = s.replace(load_anchor, "HybridConfig::ApplyKytyIni(options);\n\t\t" + load_anchor, 1)
+
+          p.write_text(s, encoding="utf-8")
+          print("Injected Kyty.ini & preset loader into kytyGpuBridge.cpp")
+          '
+
+      - name: Build KytyPS5 (kyty_gpu.dll & launcher)
         shell: pwsh
         run: |
           Push-Location ../kyty
-          cmake -S . -B build-hybrid -G Ninja `
+          cmake -S . -B _Build/windows -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_C_COMPILER="C:/Program Files/LLVM/bin/clang-cl.exe" `
             -DCMAKE_CXX_COMPILER="C:/Program Files/LLVM/bin/clang-cl.exe" `
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON `
-            -DKYTY_BUILD_LAUNCHER=OFF
+            -DCMAKE_PREFIX_PATH="C:/Qt/$env:QT_VERSION/msvc2022_64"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build-hybrid --target kyty_emulator
+
+          cmake --build _Build/windows --target kyty_emulator launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE/dist/RunHybrid" | Out-Null
-          python -I tools/hybrid/build_kyty_gpu.py build-hybrid "$env:GITHUB_WORKSPACE/dist/RunHybrid"
+
+          cmake --install _Build/windows --prefix "$env:GITHUB_WORKSPACE/dist/kyty-launcher"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $hybridOut = "$env:GITHUB_WORKSPACE/dist/RunHybrid"
+          New-Item -ItemType Directory -Force -Path $hybridOut | Out-Null
+          python -I tools/hybrid/build_kyty_gpu.py _Build/windows $hybridOut
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Stage Kyty.ini and JSON presets next to kyty_gpu.dll
+          Get-ChildItem -Path . -Include "Kyty.ini","u59-preset*.json" -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName -Destination $hybridOut -Force }
+
+          foreach ($dir in @("presets", "Presets", "config/presets")) {
+            if (Test-Path $dir) {
+              Copy-Item -Path $dir -Destination (Join-Path $hybridOut "presets") -Recurse -Force
+            }
+          }
           Pop-Location
 
       - name: Build AnyPS5 & Runtime
+        env:
+          CMAKE_TLS_VERIFY: "0"
         shell: pwsh
         run: |
           ./Tools/build.ps1
