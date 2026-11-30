@@ -1,4 +1,4 @@
-name: AstroHybrid 
+name:  AstroHybrid 
 
 on:
   workflow_dispatch:
@@ -16,14 +16,15 @@ jobs:
       KYTY_TAG: "u59-windows-20261024-int21"
 
     steps:
-      - name: Checkout pcportastrobot
-        uses: actions/checkout@v6
-
-      - name: Configure Git for git-am
+      - name: Configure Git
         shell: pwsh
         run: |
+          git config --global core.autocrlf false
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Checkout pcportastrobot
+        uses: actions/checkout@v6
 
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v5
